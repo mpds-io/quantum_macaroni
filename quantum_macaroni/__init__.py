@@ -23,6 +23,8 @@ from quantum_macaroni.interpolation import SKWInterpolator
 from quantum_macaroni.mesh import TetrahedronMesh
 from quantum_macaroni.parsers import (
     DEFAULT_PARSER,
+    AbacusDOSParser,
+    AbacusParser,
     CrystalDOSSParser,
     CrystalOutpParser,
     DOSResult,
@@ -47,6 +49,8 @@ __all__ = [
     "TransportDOS",
     "TransportWorkflowStage",
     "calculate_spin_polarized_transport",
+    "AbacusParser",
+    "AbacusDOSParser",
     "FleurOutxmlParser",
     "CrystalOutpParser",
     "CrystalDOSSParser",

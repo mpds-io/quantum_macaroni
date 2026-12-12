@@ -693,6 +693,7 @@ def _transport_workflow_fingerprints(
     energy_settings: dict[str, float],
     use_mu_scan: bool,
     fermi_energy: float | None = None,
+    companion_files: tuple[Path, ...] = (),
 ) -> dict[str, str]:
     """Return staged fingerprints for checkpoint compatibility."""
     resolved_path = Path(filepath).resolve()
@@ -703,6 +704,11 @@ def _transport_workflow_fingerprints(
             "filepath": str(resolved_path),
             "file_sha256": _file_digest(resolved_path),
             "parser": parser_name,
+            **(
+                {"companion_files": {str(path.resolve()): _file_digest(path) for path in companion_files}}
+                if companion_files
+                else {}
+            ),
         }
     )
     interpolation_fingerprint = stable_fingerprint(
@@ -1350,9 +1356,13 @@ def calculate_spin_polarized_transport(
         "energy_settings": energy_settings,
     }
     checkpoint_manager = CheckpointManager() if checkpoint_path is not None else None
+    input_files = getattr(parser_obj, "input_files", None)
+    fingerprint_path, *companion_files = (
+        input_files(filepath) if checkpoint_manager and callable(input_files) else (filepath,)
+    )
     fingerprints = (
         _transport_workflow_fingerprints(
-            filepath,
+            fingerprint_path,
             parser_obj.name,
             calculator,
             temperatures,
@@ -1364,6 +1374,7 @@ def calculate_spin_polarized_transport(
             energy_settings,
             use_mu_scan,
             fermi_energy=fermi_energy,
+            companion_files=tuple(companion_files),
         )
         if checkpoint_manager is not None
         else {}

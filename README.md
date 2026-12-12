@@ -3,7 +3,7 @@
 This toolbox is a modular Boltzmann-transport workflow for post-processing the electronic-structure data.
 
 Current pipeline:
-- Parser plugins for FLEUR out.xml and CRYSTAL outp electronic-structure outputs (default: FLEUR).
+- Parser plugins for FLEUR, CRYSTAL, and ABACUS electronic-structure output (Python API default: FLEUR).
 - SKW interpolation of band energies.
 - Tetrahedron k-space integration mesh.
 - Transport-property calculators (default: Boltzmann transport calculator).
@@ -129,6 +129,57 @@ The reader parses CRYSTAL's text records directly using Python and NumPy.
 Electronic DOS returns a `DOSResult`, separate from the band parser registry: DOSS files do not provide
 the band velocities required to calculate transport. Phonon DOS is unsupported.
 
+### ABACUS conductivity
+
+Keep `running_scf.log` or `running_nscf.log` next to `eig_occ.txt` from the
+same static run. Use a Brillouin-zone k-point mesh and a common Fermi energy.
+The parser supports nonmagnetic (`nspin=1`) and collinear (`nspin=2`) bands.
+Pass the log, `eig_occ.txt`, `abacus.out`, or the directory containing the log
+and eigenvalues. The CLI detects ABACUS automatically, and `--parser abacus`
+selects it explicitly.
+
+```bash
+python main.py examples/ABACUS --kmesh 24 24 24 --lr-ratio 5
+```
+
+Pass `--dos-file` to include the Gaussian-smeared electronic DOS in the JSON
+result. The DOS energy axis is aligned to the Fermi level from the ABACUS log.
+Conductivity uses velocities from the interpolated bands in both cases. For
+spin-resolved DOS, pass `doss1*.txt` and keep its corresponding `doss2*.txt`
+next to it.
+
+```bash
+python main.py examples/ABACUS --dos-file examples/ABACUS/dos.txt \
+    --temperature 300 600 4 --chemical-potential -0.2 0.2 5 \
+    --kmesh 24 24 24 --lr-ratio 5
+```
+
+In Python, pass `parser="abacus"` to `calculate_spin_polarized_transport`.
+Omit `chemical_potential` for a temperature scan at the reported Fermi level
+and read `result["sigma"]`. Supply shifts in eV for a chemical-potential and
+temperature scan and read `result[shift][temperature]["sigma"]`. Both return
+conductivity in S/m for the specified relaxation time.
+
+### Seebeck from ABACUS DOS
+
+Run the DOS-only estimate with the absolute Fermi energy in eV. This mode
+integrates the Gaussian-smeared DOS assuming a constant velocity-squared times
+relaxation time. It reads the DOS file directly and needs no band files or
+transport checkpoint.
+
+```bash
+python main.py examples/ABACUS/dos.txt --seebeck-from-dos \
+    --fermi-energy 7.9458976879 --temperature 300 600 4 \
+    --chemical-potential -0.2 0.2 5 --output abacus_seebeck_dos.json
+```
+
+For spin-resolved input, pass `doss1*.txt` with the matching `doss2*.txt` next
+to it. Both spin densities contribute to the scalar estimate. Results use the
+same chemical-potential and temperature keys as the band calculation, with
+`seebeck_avg` in V/K. The default output is `seebeck_dos_results.json`.
+
+### Transport runs and checkpoints
+
 By default, the CLI writes restartable checkpoint state to `transport_state.npz`
 and resumes from it on later compatible runs.
 
@@ -164,10 +215,12 @@ For three-number form, the third value must be a positive integer (number of poi
 ## CLI Reference
 
 ```
-python main.py FILEPATH [DOSS_FILEPATH] [options]
+python main.py FILEPATH [DOS_FILEPATH] [options]
 
 Options:
-	--dos-file PATH, --doss PATH            accompanying CRYSTAL DOSS file for outp input
+	--dos-file PATH, --doss PATH            accompanying CRYSTAL or ABACUS electronic DOS file
+	--seebeck-from-dos                     estimate scalar Seebeck from ABACUS DOS input
+	--fermi-energy EV                      absolute Fermi energy in eV for --seebeck-from-dos
 	--fermi-source {doss,outp}              combined-run Fermi-energy reference (default: doss)
 	--temperature T [T ...]                one value or (start stop npoints)
 	--chemical-potential MU [MU ...]       one value or (start stop npoints), eV shift from E_F
@@ -178,7 +231,7 @@ Options:
 	--chunk-size INT                       chunk size for batched evaluation (default: 4096)
 	--parser {available_parsers,crystal-doss} input parser (default: automatic detection)
 	--calculator {available_calculators}   calculator plugin (default: boltzmann)
-	--output PATH                          JSON path (default: transport_results.json or dos_results.json)
+	--output PATH                          JSON path (defaults depend on the calculation mode)
 	--checkpoint PATH                      restartable .npz checkpoint (default: transport_state.npz)
 	--no-checkpoint                        disable checkpoint writing and resume
 	--no-resume                            ignore an existing checkpoint while writing a fresh one
