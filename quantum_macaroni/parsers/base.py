@@ -74,7 +74,11 @@ class DOSResult:
 
 
 class ElectronicStructureParser(Protocol):
-    """Protocol implemented by parser plugins."""
+    """Protocol implemented by parser plugins.
+
+    Parsers that read multiple files can expose ``input_files(filepath)`` to
+    return the primary and companion paths for checkpoint fingerprinting.
+    """
 
     name: str
 

@@ -10,6 +10,8 @@ from typing import Any
 import numpy as np
 
 from quantum_macaroni import (
+    AbacusDOSParser,
+    AbacusParser,
     CrystalDOSSParser,
     DOSResult,
     available_calculators,
@@ -43,10 +45,10 @@ def _parse_scalar_or_grid(values: list[float], name: str) -> float | np.ndarray:
 
 def _build_parser() -> argparse.ArgumentParser:
     """Create CLI parser for transport runs."""
-    parser = argparse.ArgumentParser(description="Boltzmann transport calculator and CRYSTAL DOS reader")
-    parser.add_argument("filepath", help="Path to band input (out.xml/outp) or CRYSTAL DOSS file")
-    parser.add_argument("dos_filepath", nargs="?", help="Optional CRYSTAL DOSS file accompanying an outp file")
-    parser.add_argument("--dos-file", "--doss", help="CRYSTAL DOSS file accompanying an outp file")
+    parser = argparse.ArgumentParser(description="Boltzmann transport calculator and electronic DOS reader")
+    parser.add_argument("filepath", help="Band input (FLEUR, CRYSTAL, or ABACUS) or CRYSTAL DOSS file")
+    parser.add_argument("dos_filepath", nargs="?", help="Optional DOS file accompanying a CRYSTAL or ABACUS band input")
+    parser.add_argument("--dos-file", "--doss", help="DOS file accompanying a CRYSTAL or ABACUS band input")
     parser.add_argument(
         "--fermi-source",
         choices=("outp", "doss"),
@@ -142,20 +144,28 @@ def _to_jsonable(value: Any) -> Any:
 
 
 def _input_parser(filepath: str) -> str:
-    """Detect band or DOS input from its header and the outp extension."""
-    with Path(filepath).open() as file_obj:
+    """Detect band or DOS input from its header and path."""
+    path = Path(filepath)
+    if path.is_dir():
+        return AbacusParser.name
+    with path.open(encoding="utf-8") as file_obj:
         prefix = file_obj.read(INPUT_DETECTION_BYTES).lstrip()
     if prefix.startswith("-%-") or (prefix.startswith("#") and "NPROJ" in prefix.splitlines()[0].upper()):
         return CrystalDOSSParser.name
-    if Path(filepath).suffix.lower() == ".outp" or (not prefix.startswith("<") and "CRYSTAL" in prefix):
+    if (
+        "Atomic-orbital Based Ab-initio Computation" in prefix
+        or "Electronic state energy (eV) and occupations" in prefix
+    ):
+        return AbacusParser.name
+    if path.suffix.lower() == ".outp" or (not prefix.startswith("<") and "CRYSTAL" in prefix):
         return "crystal-outp"
     return "fleur-outxml"
 
 
-def _dos_payload(parsed: DOSResult, filepath: str) -> dict[str, Any]:
+def _dos_payload(parsed: DOSResult, filepath: str, parser_name: str = CrystalDOSSParser.name) -> dict[str, Any]:
     """Return a JSON-compatible schema for parsed electronic DOS."""
     return {
-        "parser": CrystalDOSSParser.name,
+        "parser": parser_name,
         "filepath": str(Path(filepath).resolve()),
         "energies": parsed.energies,
         "absolute_energies": parsed.absolute_energies,
@@ -201,10 +211,17 @@ def _run_input(args: argparse.Namespace) -> tuple[dict[Any, Any], str]:
     """Dispatch DOS export or transport with an optional companion DOS file."""
     parser_name = args.parser or _input_parser(args.filepath)
     if args.dos_filepath and args.dos_file:
-        raise ValueError("Specify the accompanying DOSS file either positionally or with --dos-file")
+        raise ValueError("Specify the accompanying DOS file either positionally or with --dos-file")
     dos_filepath = args.dos_filepath or args.dos_file
+    if parser_name == AbacusParser.name and dos_filepath:
+        bands = get_parser(parser_name).parse(args.filepath)
+        dos = AbacusDOSParser.parse(dos_filepath, bands.fermi_energy, bands.jspins)
+        result = _run_transport(args, parser_name, None)
+        result["dos"] = _dos_payload(dos, dos_filepath, AbacusDOSParser.name)
+        result["meta"]["fermi_source"] = "abacus-log"
+        return result, "transport_results.json"
     if dos_filepath and parser_name != "crystal-outp":
-        raise ValueError("An accompanying DOSS file requires a CRYSTAL outp band input")
+        raise ValueError("An accompanying DOS file requires CRYSTAL outp or ABACUS band input")
     if parser_name == CrystalDOSSParser.name:
         parsed_dos = CrystalDOSSParser().parse(args.filepath)
         return _dos_payload(parsed_dos, args.filepath), "dos_results.json"
@@ -217,7 +234,7 @@ def _run_input(args: argparse.Namespace) -> tuple[dict[Any, Any], str]:
 
 
 def main() -> None:
-    """Run band transport or export CRYSTAL DOS from CLI input."""
+    """Run band transport or export electronic DOS from CLI input."""
     parser = _build_parser()
     args = parser.parse_args()
     try:
