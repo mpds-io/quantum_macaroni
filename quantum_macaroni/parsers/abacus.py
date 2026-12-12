@@ -261,13 +261,13 @@ class AbacusDOSParser:
     name = "abacus-dos"
 
     @staticmethod
-    def parse(filepath: str | Path, fermi_energy: float, jspins: int = 1) -> DOSResult:
+    def parse(filepath: str | Path, fermi_energy: float, jspins: int | None = 1) -> DOSResult:
         """Read a DOS file or a pair of spin-resolved files on a common energy grid.
 
         Args:
             filepath: Total DOS file, or the first ``doss1*.txt`` for a collinear run.
-            fermi_energy: Absolute Fermi energy from the accompanying run log, in eV.
-            jspins: Number of spin channels in the accompanying band calculation.
+            fermi_energy: Absolute Fermi energy in eV.
+            jspins: Number of spin channels, or ``None`` to detect a spin-file pair.
 
         Returns:
             Smeared DOS in states/eV/cell, with energies relative to the Fermi level.
@@ -275,6 +275,11 @@ class AbacusDOSParser:
         """
         path = Path(filepath)
         paths = [path]
+        if jspins is None:
+            if path.name.startswith("doss2"):
+                raise ValueError("Specify the first ABACUS spin-resolved DOS file (doss1*.txt)")
+            paired = path.with_name(path.name.replace("doss1", "doss2", 1))
+            jspins = 2 if path.name.startswith("doss1") and paired.is_file() else 1
         if jspins not in (1, 2) or not np.isfinite(fermi_energy):
             raise ValueError("ABACUS DOS requires one or two spin channels and a finite Fermi energy")
         if jspins == 2:  # noqa: PLR2004

@@ -14,7 +14,7 @@ from quantum_macaroni import (
     SKWInterpolator,
     calculate_spin_polarized_transport,
 )
-from quantum_macaroni.core.constants import BOHR_TO_ANG
+from quantum_macaroni.core.constants import BOHR_TO_ANG, KB_EV
 
 LATTICE = np.array([[0.0, 2.0, 2.0], [2.0, 0.0, 2.0], [2.0, 2.0, 0.0]])
 KPOINTS = np.array([[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.5, 0.5, 0.0]])
@@ -136,3 +136,44 @@ def test_abacus_rejects_mismatched_kpoints(tmp_path: Path) -> None:
     path.write_text(path.read_text().replace("2 0.5 0.5 0.5", "2 0.4 0.4 0.4"))
     with pytest.raises(ValueError, match="K-point coordinates differ"):
         AbacusParser().parse(path)
+
+
+@pytest.mark.parametrize("jspins", [1, 2])
+def test_abacus_seebeck_from_dos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jspins: int) -> None:
+    """Estimate Seebeck in V/K using DOS files alone, including paired spin output."""
+    header = "0 # ionic step\n3 # number of points\n# energy(eV) dos dos_int dos_smear(1/eV) dos_smear_int\n"
+    dos_path = tmp_path / ("dos.txt" if jspins == 1 else "doss1.txt")
+    dos_path.write_text(header + "0.9 0 0 1 0\n1.0 0 0 2 0\n1.1 0 0 3 0\n")
+    if jspins == 2:  # noqa: PLR2004
+        (tmp_path / "doss2.txt").write_text(header + "0.9 0 0 4 0\n1.0 0 0 2 0\n1.1 0 0 1 0\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "main.py",
+            str(dos_path),
+            "--seebeck-from-dos",
+            "--fermi-energy",
+            "1.0",
+            "--temperature",
+            "300",
+            "500",
+            "3",
+            "--chemical-potential",
+            "-0.1",
+            "0.1",
+            "3",
+        ],
+    )
+    cli.main()
+    result = json.loads((tmp_path / "seebeck_dos_results.json").read_text())
+    assert result["meta"]["jspins"] == jspins
+    assert result["meta"]["units"]["seebeck_avg"] == "V/K"
+    assert result.keys() == {"-0.1", "0.0", "0.1", "meta"}
+    assert result["0.0"].keys() == {"300.0", "400.0", "500.0"}
+    left, center, right = (1, 2, 3) if jspins == 1 else (5, 4, 4)
+    edge = 0.25 / np.cosh(0.1 / (2 * KB_EV * 300)) ** 2
+    expected = -0.1 * (right - left) * edge / (300 * (0.5 * center + (left + right) * edge))
+    assert result["0.0"]["300.0"]["seebeck_avg"] == pytest.approx(expected)
+    assert not (tmp_path / "transport_state.npz").exists()

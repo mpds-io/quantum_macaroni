@@ -19,6 +19,7 @@ from quantum_macaroni import (
     calculate_spin_polarized_transport,
     get_parser,
 )
+from quantum_macaroni.calculators.seebeck import calculate_seebeck_from_dos
 
 GRID_SPEC_LEN = 3
 DEFAULT_CHECKPOINT_PATH = "transport_state.npz"
@@ -27,6 +28,8 @@ INPUT_DETECTION_BYTES = 16384
 
 def _parse_scalar_or_grid(values: list[float], name: str) -> float | np.ndarray:
     """Parse either a scalar value or a [start, stop, npoints] specification."""
+    if not np.isfinite(values).all():
+        raise ValueError(f"{name} values must be finite")
     if len(values) == 1:
         return float(values[0])
     if len(values) != GRID_SPEC_LEN:
@@ -46,9 +49,15 @@ def _parse_scalar_or_grid(values: list[float], name: str) -> float | np.ndarray:
 def _build_parser() -> argparse.ArgumentParser:
     """Create CLI parser for transport runs."""
     parser = argparse.ArgumentParser(description="Boltzmann transport calculator and electronic DOS reader")
-    parser.add_argument("filepath", help="Band input (FLEUR, CRYSTAL, or ABACUS) or CRYSTAL DOSS file")
+    parser.add_argument("filepath", help="Band input (FLEUR, CRYSTAL, or ABACUS) or electronic DOS file")
     parser.add_argument("dos_filepath", nargs="?", help="Optional DOS file accompanying a CRYSTAL or ABACUS band input")
     parser.add_argument("--dos-file", "--doss", help="DOS file accompanying a CRYSTAL or ABACUS band input")
+    parser.add_argument(
+        "--seebeck-from-dos", action="store_true", help="Estimate scalar Seebeck directly from ABACUS electronic DOS"
+    )
+    parser.add_argument(
+        "--fermi-energy", type=float, metavar="EV", help="Absolute Fermi energy in eV for --seebeck-from-dos"
+    )
     parser.add_argument(
         "--fermi-source",
         choices=("outp", "doss"),
@@ -105,7 +114,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         default=None,
-        help="Output JSON path (default: transport_results.json or dos_results.json)",
+        help="Output JSON path (default: transport_results.json, dos_results.json, or seebeck_dos_results.json)",
     )
     parser.add_argument(
         "--checkpoint",
@@ -208,11 +217,18 @@ def _run_transport(args: argparse.Namespace, parser_name: str, dos: DOSResult | 
 
 
 def _run_input(args: argparse.Namespace) -> tuple[dict[Any, Any], str]:
-    """Dispatch DOS export or transport with an optional companion DOS file."""
-    parser_name = args.parser or _input_parser(args.filepath)
+    """Dispatch DOS estimation, DOS export, or band transport."""
     if args.dos_filepath and args.dos_file:
         raise ValueError("Specify the accompanying DOS file either positionally or with --dos-file")
     dos_filepath = args.dos_filepath or args.dos_file
+    if args.seebeck_from_dos:
+        if dos_filepath or args.parser not in (None, AbacusParser.name):
+            raise ValueError("--seebeck-from-dos takes an ABACUS DOS file as its primary input")
+        return _run_seebeck_from_dos(args), "seebeck_dos_results.json"
+    if args.fermi_energy is not None:
+        raise ValueError("--fermi-energy requires --seebeck-from-dos")
+
+    parser_name = args.parser or _input_parser(args.filepath)
     if parser_name == AbacusParser.name and dos_filepath:
         bands = get_parser(parser_name).parse(args.filepath)
         dos = AbacusDOSParser.parse(dos_filepath, bands.fermi_energy, bands.jspins)
@@ -233,8 +249,34 @@ def _run_input(args: argparse.Namespace) -> tuple[dict[Any, Any], str]:
     return result, "transport_results.json"
 
 
+def _run_seebeck_from_dos(args: argparse.Namespace) -> dict[Any, Any]:
+    """Run the scalar DOS estimate and format it with the band scan key convention."""
+    fermi_energy = args.fermi_energy
+    if fermi_energy is None:
+        raise ValueError("--seebeck-from-dos requires --fermi-energy in eV for ABACUS DOS input")
+    temperatures = np.atleast_1d(_parse_scalar_or_grid(args.temperature, "temperature"))
+    shifts = np.atleast_1d(_parse_scalar_or_grid(args.chemical_potential, "chemical_potential"))
+    dos = AbacusDOSParser.parse(args.filepath, fermi_energy, jspins=None)
+    seebeck = calculate_seebeck_from_dos(dos, temperatures, shifts)
+    result: dict[Any, Any] = {
+        float(shift): {
+            float(temperature): {"seebeck_avg": float(seebeck[mu_index, temp_index])}
+            for temp_index, temperature in enumerate(temperatures)
+        }
+        for mu_index, shift in enumerate(shifts)
+    }
+    result["meta"] = {
+        "parser": AbacusDOSParser.name,
+        "method": "dos-constant-velocity-squared-times-relaxation-time",
+        "fermi_energy": dos.fermi_energy,
+        "jspins": dos.jspins,
+        "units": {"temperature": "K", "chemical_potential_shift": "eV", "fermi_energy": "eV", "seebeck_avg": "V/K"},
+    }
+    return result
+
+
 def main() -> None:
-    """Run band transport or export electronic DOS from CLI input."""
+    """Run band transport, estimate Seebeck from DOS, or export DOS."""
     parser = _build_parser()
     args = parser.parse_args()
     try:

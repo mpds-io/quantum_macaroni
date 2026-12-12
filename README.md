@@ -160,6 +160,26 @@ and read `result["sigma"]`. Supply shifts in eV for a chemical-potential and
 temperature scan and read `result[shift][temperature]["sigma"]`. Both return
 conductivity in S/m for the specified relaxation time.
 
+### Seebeck from ABACUS DOS
+
+Run the DOS-only estimate with the absolute Fermi energy in eV. This mode
+integrates the Gaussian-smeared DOS assuming a constant velocity-squared times
+relaxation time. It reads the DOS file directly and needs no band files or
+transport checkpoint.
+
+```bash
+python main.py examples/ABACUS/dos.txt --seebeck-from-dos \
+    --fermi-energy 7.9458976879 --temperature 300 600 4 \
+    --chemical-potential -0.2 0.2 5 --output abacus_seebeck_dos.json
+```
+
+For spin-resolved input, pass `doss1*.txt` with the matching `doss2*.txt` next
+to it. Both spin densities contribute to the scalar estimate. Results use the
+same chemical-potential and temperature keys as the band calculation, with
+`seebeck_avg` in V/K. The default output is `seebeck_dos_results.json`.
+
+### Transport runs and checkpoints
+
 By default, the CLI writes restartable checkpoint state to `transport_state.npz`
 and resumes from it on later compatible runs.
 
@@ -199,6 +219,8 @@ python main.py FILEPATH [DOS_FILEPATH] [options]
 
 Options:
 	--dos-file PATH, --doss PATH            accompanying CRYSTAL or ABACUS electronic DOS file
+	--seebeck-from-dos                     estimate scalar Seebeck from ABACUS DOS input
+	--fermi-energy EV                      absolute Fermi energy in eV for --seebeck-from-dos
 	--fermi-source {doss,outp}              combined-run Fermi-energy reference (default: doss)
 	--temperature T [T ...]                one value or (start stop npoints)
 	--chemical-potential MU [MU ...]       one value or (start stop npoints), eV shift from E_F
@@ -209,7 +231,7 @@ Options:
 	--chunk-size INT                       chunk size for batched evaluation (default: 4096)
 	--parser {available_parsers,crystal-doss} input parser (default: automatic detection)
 	--calculator {available_calculators}   calculator plugin (default: boltzmann)
-	--output PATH                          JSON path (default: transport_results.json or dos_results.json)
+	--output PATH                          JSON path (defaults depend on the calculation mode)
 	--checkpoint PATH                      restartable .npz checkpoint (default: transport_state.npz)
 	--no-checkpoint                        disable checkpoint writing and resume
 	--no-resume                            ignore an existing checkpoint while writing a fresh one
